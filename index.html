@@ -5584,7 +5584,7 @@ function lesDlCheck(n){
   const b = $('#lesDl' + n);
   if (!b || !S.set.human) return;
   const segs = lesSegs(n); if (!segs.length) return;
-  const keys = segs.map(s => voiceName() + '|' + rateAttr() + '|' + s.t);
+  const keys = segs.map(s => voiceName() + '|+0%|' + s.t);   /* sp1222 */
   ttsCount(keys, got => {
     const el = $('#lesDl' + n); if (!el) return;
     el.textContent = got >= keys.length ? '✓ 已下載'
@@ -5777,7 +5777,7 @@ function vMe(){
       <span class="t">使用真人語音<br><span class="xs muted">關閉則使用裝置內建語音（離線可用）</span></span></div>
     <p class="eyebrow" style="margin-top:14px">語速</p><div class="row">
       ${[[-2,'慢'],[-1,'稍慢'],[0,'正常'],[1,'稍快'],[2,'快']].map(r =>
-        `<button class="pill ${S.set.rate == r[0] ? 'on' : ''}" onclick="S.set.rate=${r[0]};save();render()">${r[1]}</button>`).join('')}
+        `<button class="pill ${S.set.rate == r[0] ? 'on' : ''}" onclick="S.set.rate=${r[0]};save();ttsRateSyncAll();render()">${r[1]}</button>`).join('')}
     </div>
     <div class="hr"></div>
     <button class="btn" onclick="voiceSheet()">更多設定</button></div>
@@ -5911,6 +5911,22 @@ async function ttsClear(){
 
 const voiceName = () => (TTS_VOICES[S.set.voice] || TTS_VOICES.yunfan).name;
 const rateAttr  = () => (S.set.rate >= 0 ? '+' : '') + (S.set.rate * 5) + '%';
+/* sp1222：真人語音一律以正常語速（+0%）向雲端合成，同一句話不論語速共用一份錄音與快取；
+   快慢改由本機 playbackRate 調整（音調不變）。倍率由 rateAttr() 解析，不硬編。 */
+function ttsApplyRate(a){
+  try {
+    const p = parseFloat(rateAttr()); let f = 1 + (isFinite(p) ? p : 0) / 100; if (!(f > 0)) f = 1;
+    a.defaultPlaybackRate = f; a.playbackRate = f;
+    a.preservesPitch = true; a.webkitPreservesPitch = true; a.mozPreservesPitch = true;
+  } catch(e){}
+}
+/* 使用者在設定裡改語速：立刻套到兩個播放器；播放中的那個重新武裝看門狗（依新語速算長度） */
+function ttsRateSync(){
+  try {
+    if (!AUP) return;
+    AUP.forEach(a => { ttsApplyRate(a); try { if (!a.paused && typeof a.onplaying === 'function') a.onplaying(); } catch(e){} });
+  } catch(e){}
+}
 
 /* 原文（希伯來文／希臘文）中文語音念不出來。
    後面若跟著括號裡的拼音，就只念那個拼音；沒有拼音就整段略過——只念一遍，不重複。 */
@@ -5976,7 +5992,7 @@ let WD2 = null;                         // 看門狗：音檔放完卻沒觸發 
 const SLEEP = { mode:0, mins:[0, 15, 30, 60], t:0, iv:0 };
 async function ttsFetch(piece){
   const quick = TTSQ.quick, bulk = TTSQ.bulk; TTSQ.quick = TTSQ.bulk = false;
-  const key = voiceName() + '|' + rateAttr() + '|' + piece;
+  const key = voiceName() + '|+0%|' + piece;   /* sp1222 */
   const cached = await new Promise(r => ttsGet(key, r));
   if (cached) return cached;
   /* 剛失敗過的 20 秒內，沒有快取的段落不再等待，立刻讓呼叫端改用裝置語音（整課預先下載不受影響） */
@@ -5986,7 +6002,7 @@ async function ttsFetch(piece){
   if (ctrl) timer = setTimeout(() => { try { ctrl.abort(); } catch(e){} }, (quick && !bulk) ? 6000 : 15000);
   try {
     const res = await fetch(SVC.tts, { signal: ctrl ? ctrl.signal : undefined, method:'POST', headers:{ 'Content-Type':'application/json' },
-      body: JSON.stringify({ voice:voiceName(), rate:rateAttr(), sil:TTS_SIL.s, silc:TTS_SIL.c, sile:TTS_SIL.e, text:piece }) });
+      body: JSON.stringify({ voice:voiceName(), rate:'+0%', sil:TTS_SIL.s, silc:TTS_SIL.c, sile:TTS_SIL.e, text:piece }) });
     if (!res.ok) throw new Error('TTS ' + res.status);
     const blob = await res.blob();
     if (timer) clearTimeout(timer);
@@ -6004,7 +6020,7 @@ let AUP = null, SPK = { on:false, pause:false, tok:0, list:[], i:0, title:'', pr
 function audioPair(){
   if (!AUP){
     AUP = [0, 1].map(() => {
-      const a = new Audio(); a.preload = 'auto'; a.loop = false;
+      const a = new Audio(); a.preload = 'auto'; a.loop = false; ttsApplyRate(a);
       a.setAttribute('playsinline', '');
       /* 背景播放：鎖屏／切到別的 App 時，系統的播放控制列要能操作 */
       a.addEventListener('play',  () => { mediaState('playing'); });
@@ -6128,6 +6144,7 @@ function plPlay(k){
   PL.i = k; SPK.i = k;
   const els = audioPair(), a = els[PL.cur];
   PL.need = null; clearWd2();
+  ttsApplyRate(a);   /* sp1222：設 src 之前套語速 */
   a.src = URL.createObjectURL(b);
   /* 看門狗：音檔放完卻沒有 ended（某些系統暫停了頁面）時，依實際長度（含語速）＋5 秒推進到下一句 */
   const armWd = () => {
@@ -6158,7 +6175,7 @@ function plPlay(k){
   /* 下一段先 load 好，接得上 */
   const nb = PL.blobs[k + 1];
   if (nb){ const nx = els[1 - PL.cur];
-    try { nx.src = URL.createObjectURL(nb); nx.load(); } catch(e){} }
+    try { ttsApplyRate(nx); nx.src = URL.createObjectURL(nb); nx.load(); } catch(e){} }
 }
 async function speak(text, title){
   const chunks = ttsChunks(text);
@@ -6815,7 +6832,7 @@ function voiceSheet(){
   });
   h += `</div><p class="eyebrow" style="margin-top:16px">語速</p><div class="row">`;
   [['-2','慢'],['-1','稍慢'],['0','正常'],['1','稍快'],['2','快']].forEach(r => {
-    h += `<button class="pill ${S.set.rate == r[0] ? 'on' : ''}" onclick="S.set.rate=${r[0]};save();voiceSheet()">${r[1]}</button>`;
+    h += `<button class="pill ${S.set.rate == r[0] ? 'on' : ''}" onclick="S.set.rate=${r[0]};save();ttsRateSyncAll();voiceSheet()">${r[1]}</button>`;
   });
   h += `</div>
     <div class="hr"></div>
@@ -9563,6 +9580,12 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   };
 })();
 </script>
-<script src="bgm321.js?v=bg1221h"></script>
+<script src="bgm321.js?v=bg1221h-sp1222"></script>
+<script id="RATE321">/* sp1222：語速改在手機端調整（playbackRate）；設定裡一改就立刻套到播放中的元素 */
+function ttsRateSyncAll(){
+  try { if (typeof TTS321 !== "undefined" && TTS321 && typeof TTS321.rateSync === "function") TTS321.rateSync(); } catch (e) {}
+  try { if (typeof ttsRateSync === "function") ttsRateSync(); } catch (e) {}
+}
+</script>
 </body>
 </html>
